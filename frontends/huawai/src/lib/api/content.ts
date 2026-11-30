@@ -1,4 +1,4 @@
-import { ExploreOptions, HomeData, MovieCard, MovieDetail, PageResponse, PortalMetadata } from "@/lib/types";
+import { ExploreOptions, HomeData, MagnetLink, MovieCard, MovieDetail, PageResponse, PortalMetadata } from "@/lib/types";
 
 const API_PROXY_BASE = "/api/portal";
 
@@ -111,11 +111,11 @@ export const contentApi = {
 
     async getMovieDetail(id: string, headers?: Record<string, string>): Promise<MovieDetail | null> {
         const baseUrl = getBaseUrl();
-        const url = `${baseUrl}/movies/${id}`;
+        const url = `${baseUrl}/movies/${id}?includeMagnets=false`;
 
         const res = await fetchWithRetry(url, {
             headers: getAuthHeaders(headers),
-            next: { revalidate: 900 }
+            next: { revalidate: 900 },
         });
 
         if (!res.ok) {
@@ -123,5 +123,18 @@ export const contentApi = {
             throw new Error(`Failed to fetch movie detail: ${res.status}`);
         }
         return res.json();
+    },
+
+    async getMovieMagnets(id: string, signal?: AbortSignal): Promise<MagnetLink[]> {
+        const baseUrl = getBaseUrl();
+        const res = await fetch(`${baseUrl}/movies/${encodeURIComponent(id)}/magnets`, {
+            headers: getAuthHeaders(),
+            cache: "no-store",
+            signal,
+        });
+        if (!res.ok) throw new Error(`Failed to fetch movie magnets: ${res.status}`);
+        const magnets = await res.json();
+        if (!Array.isArray(magnets)) throw new Error("Invalid movie magnets response");
+        return magnets;
     }
 };

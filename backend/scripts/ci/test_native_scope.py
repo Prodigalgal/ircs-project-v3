@@ -219,7 +219,7 @@ class NativeRuntimeScopeTest(unittest.TestCase):
             if path.startswith('/api/v1/magnets/unified/') and path.endswith('/status') and method == 'PUT':
                 link_id = path.split('/')[-2]
                 review_status[link_id] = data['status']
-                return {'id': link_id, 'status': data['status']}
+                return {'id': link_id, 'status': data['status'], 'approvalEvidence': {'origin': 'MANUAL'}}
             if path.startswith('/api/v1/magnets/unified/'):
                 approved_id = next((link_id for link_id, status in review_status.items()
                                     if status == 'APPROVED'), None)

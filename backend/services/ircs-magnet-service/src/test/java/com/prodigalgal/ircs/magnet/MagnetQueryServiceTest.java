@@ -78,6 +78,7 @@ class MagnetQueryServiceTest {
         MagnetLinkSummary initial = cachedService.findApprovedLinks(unifiedVideoId).getFirst();
         assertEquals(List.of(sourceTracker, previousTracker), MagnetUriUtils.trackersOf(initial.magnetUri()));
         assertEquals(2, initial.trackerCount());
+        assertEquals(link.approvalEvidence(), initial.approvalEvidence());
         MagnetLinkSummary updated = cachedService.findApprovedLinks(unifiedVideoId).getFirst();
         assertEquals(List.of(sourceTracker, nextTracker), MagnetUriUtils.trackersOf(updated.magnetUri()));
         assertEquals(List.of(link), cachedService.findApprovedLinks(unifiedVideoId));
@@ -172,6 +173,7 @@ class MagnetQueryServiceTest {
                 "magnet:?xt=urn:btih:abcdef1234567890abcdef1234567890abcdef12", 0, "Codex Fixture", 1024L, "1 KB",
                 Instant.parse("2026-06-07T00:00:00Z"), 10, 1, "WEB", "1080p", "IMDB", "tt1234567", 100,
                 "APPROVED", "fixture://magnet-provider/codex_provider", List.of("dev-safe"),
-                Instant.parse("2026-06-07T00:00:00Z"), Instant.parse("2026-06-07T00:00:01Z"));
+                Instant.parse("2026-06-07T00:00:00Z"), Instant.parse("2026-06-07T00:00:01Z"),
+                java.util.Map.of("origin", "AUTO", "providerCode", "codex_provider"));
     }
 }

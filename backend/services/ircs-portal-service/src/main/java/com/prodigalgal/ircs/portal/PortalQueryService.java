@@ -8,12 +8,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
+@Slf4j
 public class PortalQueryService {
 
     private static final int MOVIE_RAIL_SIZE = 20;
@@ -35,13 +37,16 @@ public class PortalQueryService {
     private final JdbcPortalRepository portalRepository;
     private final PortalReadModelCache readModelCache;
     private final TransactionTemplate readTransaction;
+    private final PortalMagnetClient magnetClient;
 
     public PortalQueryService(
             JdbcPortalRepository portalRepository,
             PortalReadModelCache readModelCache,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager,
+            PortalMagnetClient magnetClient) {
         this.portalRepository = portalRepository;
         this.readModelCache = readModelCache;
+        this.magnetClient = magnetClient;
         this.readTransaction = new TransactionTemplate(transactionManager);
         this.readTransaction.setReadOnly(true);
     }
@@ -115,9 +120,28 @@ public class PortalQueryService {
         return portalRepository.findSitemapMovies(IrcsRequestPrincipal.publicPrincipal(), page, size);
     }
 
-    public Optional<PortalMovieDetailResponse> getMovieDetail(IrcsRequestPrincipal principal, UUID id) {
+    public Optional<PortalMovieDetailResponse> getMovieBaseDetail(IrcsRequestPrincipal principal, UUID id) {
         return readModelCache.detail(
-                principal, id, () -> readTransaction.execute(status -> portalRepository.findMovieDetail(principal, id)));
+                principal, id, () -> readTransaction.execute(status -> portalRepository.findMovieDetail(principal, id)))
+                .map(detail -> detail.withMagnets(List.of()));
+    }
+
+    public Optional<PortalMovieDetailResponse> getMovieDetail(IrcsRequestPrincipal principal, UUID id) {
+        return getMovieBaseDetail(principal, id).flatMap(detail -> {
+            try {
+                return getMovieMagnets(principal, id).map(detail::withMagnets);
+            } catch (PortalMagnetClient.Unavailable ex) {
+                log.debug("Movie detail magnet delivery unavailable: movieId={}, reason={}", id, ex.getMessage());
+                return Optional.of(detail);
+            }
+        });
+    }
+
+    public Optional<List<PortalMovieDetailResponse.MagnetLink>> getMovieMagnets(IrcsRequestPrincipal principal, UUID id) {
+        if (!portalRepository.isMovieVisible(principal, id)) {
+            return Optional.empty();
+        }
+        return Optional.of(magnetClient.findApproved(id));
     }
 
     private <T> List<T> safeList(List<T> values) {

@@ -31,6 +31,15 @@ public record PortalMovieDetailResponse(
         List<String> tags,
         List<Object> cloudLinks) {
 
+    PortalMovieDetailResponse withMagnets(List<MagnetLink> links) {
+        if (links.equals(magnets)) {
+            return this;
+        }
+        return new PortalMovieDetailResponse(id, title, aliasTitle, tagline, description, rating, releaseYear,
+                totalEpisodes, remarks, duration, posterUrl, area, language, categoryName, doubanId, tmdbId,
+                imdbId, lastTrendAt, genres, cast, sources, links, tags, cloudLinks);
+    }
+
     public record CastMember(String id, String name, String role) {
     }
 

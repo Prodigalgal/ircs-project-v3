@@ -114,17 +114,54 @@ class PortalControllerTest {
     }
 
     @Test
-    void returnsMovieDetailWithPublicCacheHeader() {
+    void returnsBaseMovieDetailWithPublicCacheHeaderAndModeMarker() {
         UUID movieId = UUID.randomUUID();
         PortalMovieDetailResponse detail = sampleDetail(movieId);
-        when(portalQueryService.getMovieDetail(principal, movieId)).thenReturn(Optional.of(detail));
+        when(portalQueryService.getMovieBaseDetail(principal, movieId)).thenReturn(Optional.of(detail));
 
-        var response = controller.getDetail(new MockHttpServletRequest(), movieId);
+        var response = controller.getDetail(new MockHttpServletRequest(), movieId, false);
 
         assertEquals(detail, response.getBody());
         assertEquals("public, max-age=0, s-maxage=900",
                 response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
-        verify(portalQueryService).getMovieDetail(principal, movieId);
+        assertEquals("base", response.getHeaders().getFirst("X-IRCS-Detail-Mode"));
+        verify(portalQueryService).getMovieBaseDetail(principal, movieId);
+    }
+
+    @Test
+    void returnsFullMovieDetailWithoutSharedCaching() {
+        UUID movieId = UUID.randomUUID();
+        PortalMovieDetailResponse detail = sampleDetail(movieId);
+        when(portalQueryService.getMovieDetail(principal, movieId)).thenReturn(Optional.of(detail));
+
+        var response = controller.getDetail(new MockHttpServletRequest(), movieId, true);
+
+        assertEquals(detail, response.getBody());
+        assertEquals("no-store", response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
+    }
+
+    @Test
+    void returnsAnUncachedEmptyListForAVisibleMovieWithoutMagnets() {
+        UUID movieId = UUID.randomUUID();
+        when(portalQueryService.getMovieMagnets(principal, movieId)).thenReturn(Optional.of(List.of()));
+
+        var response = controller.getMagnets(new MockHttpServletRequest(), movieId);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(List.of(), response.getBody());
+        assertEquals("no-store", response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
+    }
+
+    @Test
+    void returnsUnavailableForAMagnetDeliveryFailure() {
+        UUID movieId = UUID.randomUUID();
+        when(portalQueryService.getMovieMagnets(principal, movieId))
+                .thenThrow(new PortalMagnetClient.Unavailable("Temporary outage"));
+
+        var response = controller.getMagnets(new MockHttpServletRequest(), movieId);
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+        assertEquals("no-store", response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
     }
 
     @Test
@@ -132,7 +169,7 @@ class PortalControllerTest {
         UUID movieId = UUID.randomUUID();
         when(portalQueryService.getMovieDetail(principal, movieId)).thenReturn(Optional.empty());
 
-        var response = controller.getDetail(new MockHttpServletRequest(), movieId);
+        var response = controller.getDetail(new MockHttpServletRequest(), movieId, true);
 
         assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
         assertEquals("no-store", response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));

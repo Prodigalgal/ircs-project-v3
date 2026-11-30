@@ -39,7 +39,6 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
         const movie = await getMovieDetailForRequest(id);
         if (!movie) return { title: "页面未找到 - 画外 Huawai" };
 
-        const hasMagnet = movie.magnets && movie.magnets.length > 0;
         const hasCloud = movie.cloudLinks && movie.cloudLinks.length > 0;
         const hasOnline = movie.sources && movie.sources.length > 0;
         const isSeries = movie.categoryName === '剧集' || movie.categoryName === '动漫';
@@ -48,7 +47,6 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
         if (hasOnline) availabilityLabels.push("在线播放");
         if (hasCloud) availabilityLabels.push("网盘资源");
-        if (hasMagnet) availabilityLabels.push("磁力下载");
 
         let statusText = "";
         if (isSeries) {

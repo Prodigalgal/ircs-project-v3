@@ -76,7 +76,7 @@ class GenericMagnetProviderSearchRunner implements MagnetProviderSearchRunner {
             throw new MagnetProviderRunnerException(HTTP_ERROR, requestUrl, response.statusCode());
         }
         try {
-            validateResponseBody(response.body(), requestUrl, response.statusCode());
+            validateResponseBody(provider, response.body(), requestUrl, response.statusCode());
             List<MagnetProviderCandidate> candidates = candidateParser.parse(provider, query, requestUrl, response.body());
             return new MagnetProviderSearchResult(requestUrl, response.statusCode(), candidates);
         } catch (MagnetProviderRunnerException ex) {
@@ -86,7 +86,11 @@ class GenericMagnetProviderSearchRunner implements MagnetProviderSearchRunner {
         }
     }
 
-    private void validateResponseBody(String body, String requestUrl, int statusCode) throws IOException {
+    private void validateResponseBody(
+            MagnetProviderSummary provider,
+            String body,
+            String requestUrl,
+            int statusCode) throws IOException {
         if (!StringUtils.hasText(body)) {
             throw new MagnetProviderRunnerException(PARSE_FAILURE, requestUrl, statusCode);
         }
@@ -102,7 +106,7 @@ class GenericMagnetProviderSearchRunner implements MagnetProviderSearchRunner {
                 String failureType = isJsonAccessRestricted(root) ? ACCESS_RESTRICTED : PROVIDER_ERROR;
                 throw new MagnetProviderRunnerException(failureType, requestUrl, statusCode);
             }
-            if (!recognizedJson(root)) {
+            if (!recognizedJson(root) && !isValidEmptyEztvResponse(provider, root)) {
                 throw new MagnetProviderRunnerException(PARSE_FAILURE, requestUrl, statusCode);
             }
             return;
@@ -131,6 +135,32 @@ class GenericMagnetProviderSearchRunner implements MagnetProviderSearchRunner {
         if (!hasRecognizedHtmlResult(document, lower)) {
             throw new MagnetProviderRunnerException(PARSE_FAILURE, requestUrl, statusCode);
         }
+    }
+
+    private boolean isValidEmptyEztvResponse(MagnetProviderSummary provider, JsonNode root) {
+        if (provider == null || root == null || !root.isObject()) {
+            return false;
+        }
+        String providerType = provider.providerType() == null
+                ? ""
+                : provider.providerType().trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("EZTV", "EZTVX").contains(providerType)) {
+            return false;
+        }
+        JsonNode imdbId = root.path("imdb_id");
+        JsonNode torrentsCount = root.path("torrents_count");
+        JsonNode limit = root.path("limit");
+        JsonNode page = root.path("page");
+        return imdbId.isTextual()
+                && imdbId.asText().matches("\\d+")
+                && torrentsCount.isIntegralNumber()
+                && "0".equals(torrentsCount.asText())
+                && limit.isIntegralNumber()
+                && limit.canConvertToInt()
+                && limit.longValue() > 0
+                && page.isIntegralNumber()
+                && page.canConvertToInt()
+                && page.longValue() > 0;
     }
 
     private boolean isJsonErrorEnvelope(JsonNode root) {

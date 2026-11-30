@@ -3,13 +3,16 @@ package com.prodigalgal.ircs.magnet;
 import com.prodigalgal.ircs.common.id.IrcsUuidGenerators;
 
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,6 +32,8 @@ public class JdbcMagnetRepository {
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {
     };
     private static final TypeReference<List<Object>> OBJECT_LIST = new TypeReference<>() {
+    };
+    private static final TypeReference<Map<String, Object>> OBJECT_MAP = new TypeReference<>() {
     };
     private static final String DEV_SEARCH_SKIPPED_REASON = "DEV_MVP_EXTERNAL_SEARCH_DISABLED";
 
@@ -210,6 +215,7 @@ public class JdbcMagnetRepository {
                        status,
                        source_url,
                        tags::text as tags,
+                       provider_evidence::text as provider_evidence,
                        created_at,
                        updated_at
                 from magnet_links
@@ -256,6 +262,7 @@ public class JdbcMagnetRepository {
                        status,
                        source_url,
                        tags::text as tags,
+                       provider_evidence::text as provider_evidence,
                        created_at,
                        updated_at
                 from magnet_links
@@ -310,6 +317,7 @@ public class JdbcMagnetRepository {
                        status,
                        source_url,
                        tags::text as tags,
+                       provider_evidence::text as provider_evidence,
                        created_at,
                        updated_at
                 from magnet_links
@@ -907,7 +915,15 @@ public class JdbcMagnetRepository {
                                   then magnet_links.status else excluded.status end,
                     source_url = excluded.source_url,
                     tags = excluded.tags,
-                    provider_evidence = excluded.provider_evidence,
+                    provider_evidence = case
+                        when jsonb_typeof(magnet_links.provider_evidence -> 'approvalEvidence') = 'object'
+                            then excluded.provider_evidence || jsonb_build_object(
+                                'approvalEvidence', magnet_links.provider_evidence -> 'approvalEvidence')
+                        when magnet_links.status not in ('APPROVED', 'REJECTED', 'HIDDEN')
+                             and excluded.status = 'APPROVED'
+                            then excluded.provider_evidence
+                        else excluded.provider_evidence - 'approvalEvidence'
+                    end,
                     last_seen_at = excluded.last_seen_at,
                     version = coalesce(magnet_links.version, 0) + 1
                 """,
@@ -922,12 +938,29 @@ public class JdbcMagnetRepository {
                 update magnet_links
                 set updated_at = :now,
                     status = :status,
+                    provider_evidence = case
+                        when :status = 'APPROVED'
+                             and status <> 'APPROVED'
+                             and jsonb_typeof(provider_evidence -> 'approvalEvidence') is distinct from 'object'
+                            then provider_evidence || jsonb_build_object(
+                                'approvalEvidence', jsonb_build_object(
+                                    'origin', 'MANUAL',
+                                    'providerId', provider_id,
+                                    'providerCode', provider_code,
+                                    'reason', 'MANUAL_APPROVAL',
+                                    'approvedAt', cast(:approvedAt as text),
+                                    'matchScore', match_score,
+                                    'matchedExternalIdType', matched_external_id_type,
+                                    'matchedExternalIdValue', matched_external_id_value))
+                        else provider_evidence
+                    end,
                     version = coalesce(version, 0) + 1
                 where unified_video_id = :unifiedVideoId
                   and id = :linkId
                 """,
                 new MapSqlParameterSource()
                         .addValue("now", now)
+                        .addValue("approvedAt", now.toInstant().toString())
                         .addValue("status", status)
                         .addValue("unifiedVideoId", unifiedVideoId)
                         .addValue("linkId", linkId));
@@ -1090,7 +1123,33 @@ public class JdbcMagnetRepository {
                 .addValue("status", status)
                 .addValue("sourceUrl", candidate.sourceUrl())
                 .addValue("tags", toJson(candidate.tags()))
-                .addValue("providerEvidence", toJson(candidate.providerEvidence()));
+                .addValue("providerEvidence", toJson(providerEvidence(candidate, provider, now, status)));
+    }
+
+    private Map<String, Object> providerEvidence(
+            MagnetProviderCandidate candidate,
+            MagnetProviderSummary provider,
+            Timestamp approvedAt,
+            String status) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        if (candidate.providerEvidence() != null) {
+            evidence.putAll(candidate.providerEvidence());
+        }
+        evidence.remove("approvalEvidence");
+        if ("APPROVED".equals(status)) {
+            Map<String, Object> approval = new LinkedHashMap<>();
+            approval.put("origin", "AUTO");
+            approval.put("providerId", provider.id());
+            approval.put("providerCode", provider.code());
+            Object reason = evidence.get("identityReason");
+            approval.put("reason", reason == null ? "AUTO_APPROVED" : reason);
+            approval.put("approvedAt", approvedAt.toInstant().toString());
+            approval.put("matchScore", candidate.matchScore());
+            approval.put("matchedExternalIdType", candidate.matchedExternalIdType());
+            approval.put("matchedExternalIdValue", candidate.matchedExternalIdValue());
+            evidence.put("approvalEvidence", approval);
+        }
+        return evidence;
     }
 
     private MapSqlParameterSource providerParams(UUID id, Timestamp now, MagnetProviderRequest request) {
@@ -1179,6 +1238,7 @@ public class JdbcMagnetRepository {
                            status,
                            source_url,
                            tags::text as tags,
+                           provider_evidence::text as provider_evidence,
                            created_at,
                            updated_at
                     from magnet_links
@@ -1216,6 +1276,7 @@ public class JdbcMagnetRepository {
                            status,
                            source_url,
                            tags::text as tags,
+                           provider_evidence::text as provider_evidence,
                            created_at,
                            updated_at
                     from magnet_links
@@ -1279,7 +1340,8 @@ public class JdbcMagnetRepository {
                     rs.getString("source_url"),
                     parseStringList(rs.getString("tags")),
                     toInstant(rs.getTimestamp("created_at")),
-                    toInstant(rs.getTimestamp("updated_at")));
+                    toInstant(rs.getTimestamp("updated_at")),
+                    parseApprovalEvidence(rs.getString("provider_evidence")));
         };
     }
 
@@ -1341,6 +1403,22 @@ public class JdbcMagnetRepository {
             return objectMapper.readValue(unwrapJsonString(json), OBJECT_LIST);
         } catch (Exception e) {
             throw new IllegalStateException("无法解析 magnet JSON 数组字段", e);
+        }
+    }
+
+    private Map<String, Object> parseApprovalEvidence(String providerEvidenceJson) {
+        if (providerEvidenceJson == null || providerEvidenceJson.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode providerEvidence = objectMapper.readTree(unwrapJsonString(providerEvidenceJson));
+            JsonNode approvalEvidence = providerEvidence.path("approvalEvidence");
+            if (!approvalEvidence.isObject()) {
+                return null;
+            }
+            return Collections.unmodifiableMap(objectMapper.readValue(approvalEvidence.toString(), OBJECT_MAP));
+        } catch (Exception e) {
+            throw new IllegalStateException("无法解析 magnet 审核证据字段", e);
         }
     }
 

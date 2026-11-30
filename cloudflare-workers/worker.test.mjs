@@ -119,3 +119,60 @@ test("login cookie and authorization keep their bypass decisions after an anonym
   assert.equal(edge.cache.match.mock.callCount(), 1);
   assert.equal(edge.cache.put.mock.callCount(), 1);
 });
+
+test("base movie details use a versioned canonical cache key and cache only marked base responses", async (t) => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const edge = edgeFixture(t, () => Response.json({ magnets: [] }, {
+    headers: { "X-IRCS-Detail-Mode": "base" },
+  }));
+
+  const first = await edge.send(`/api/portal/movies/${id}?includeMagnets=false&utm_source=test`);
+  const second = await edge.send(`/api/portal/movies/${id}?includeMagnets=false`);
+  assert.equal(first.headers.get("X-Edge-Cache"), "MISS");
+  assert.equal(first.headers.get("X-Edge-Cache-Key"), `/api/portal/movies/${id}?__edge_cache_version=base-v1&includeMagnets=false`);
+  assert.equal(second.headers.get("X-Edge-Cache"), "HIT");
+  assert.equal(edge.origin.mock.callCount(), 1);
+});
+
+test("full detail, magnet arrays, and ambiguous includeMagnets flags bypass old cache entries", async (t) => {
+  const id = "22222222-2222-4222-8222-222222222222";
+  const paths = [
+    `/api/portal/movies/${id}`,
+    `/api/portal/movies/${id}?includeMagnets=true`,
+    `/api/portal/movies/${id}?includeMagnets=false&includeMagnets=true`,
+    `/api/portal/movies/${id}/magnets`,
+  ];
+  const edge = edgeFixture(t, (request, init) => new Response(request.url.endsWith("/magnets") ? "[]" : "{}", {
+    headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=3600" },
+  }));
+
+  for (const path of paths) {
+    edge.cached.set(new URL(path, SITE).href, Response.json({ stale: true }));
+    const response = await edge.send(path);
+    assert.equal(response.headers.get("X-Edge-Cache"), "BYPASS");
+    assert.match(response.headers.get("Cache-Control"), /no-store/);
+    assert.equal(await response.text(), path.endsWith("/magnets") ? "[]" : "{}");
+  }
+  assert.equal(edge.cache.match.mock.callCount(), 0);
+  assert.equal(edge.cache.put.mock.callCount(), 0);
+  assert.equal(edge.origin.mock.callCount(), paths.length);
+  for (const call of edge.origin.mock.calls) assert.equal(call.arguments[1].cache, "no-store");
+});
+
+test("base movie responses without the backend mode marker are not cached", async (t) => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const edge = edgeFixture(t, () => Response.json({ magnets: ["stale"] }));
+  const response = await edge.send(`/api/portal/movies/${id}?includeMagnets=false`);
+  assert.equal(response.headers.get("X-Edge-Cache"), "BYPASS");
+  assert.equal(response.headers.get("X-Edge-Cache-Reason"), "detail-mode");
+  assert.match(response.headers.get("Cache-Control"), /no-store/);
+  assert.equal(edge.cache.put.mock.callCount(), 0);
+});
+
+test("movie HTML gets an isolated cache version while other HTML keeps its current key", async (t) => {
+  const edge = edgeFixture(t, () => htmlResponse());
+  const movie = await edge.send("/movie/44444444-4444-4444-8444-444444444444");
+  const home = await edge.send("/");
+  assert.equal(movie.headers.get("X-Edge-Cache-Key"), "/movie/44444444-4444-4444-8444-444444444444?__edge_cache_version=movie-html-v3");
+  assert.equal(home.headers.get("X-Edge-Cache-Key"), "/?__edge_cache_version=html-v2");
+});

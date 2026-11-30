@@ -1,14 +1,37 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Magnet, Copy, Check, HardDrive } from "lucide-react";
-import { MovieDetail, MagnetLink } from "@/lib/types";
+import type { MagnetLink } from "@/lib/types";
+import { contentApi } from "@/lib/api/content";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/lib/context/ToastContext";
 
-export function DownloadPanel({ movie }: { movie: MovieDetail }) {
+type MagnetState =
+    | { status: "loading" }
+    | { status: "error" }
+    | { status: "success"; magnets: MagnetLink[] };
+
+export function DownloadPanel({ movieId }: { movieId: string }) {
     const { addToast } = useToast();
     const [copiedId, setCopiedId] = useState<string | null>(null);
+    const [magnetState, setMagnetState] = useState<MagnetState>({ status: "loading" });
+    const [retryCount, setRetryCount] = useState(0);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        contentApi.getMovieMagnets(movieId, controller.signal).then((magnets) => {
+            if (!controller.signal.aborted) {
+                setMagnetState({ status: "success", magnets });
+            }
+        }).catch(() => {
+            if (!controller.signal.aborted) {
+                setMagnetState({ status: "error" });
+            }
+        });
+
+        return () => controller.abort();
+    }, [movieId, retryCount]);
 
     const handleCopy = async (text: string, id: string) => {
         try {
@@ -21,7 +44,36 @@ export function DownloadPanel({ movie }: { movie: MovieDetail }) {
         }
     };
 
-    if (!movie.magnets || movie.magnets.length === 0) {
+    if (magnetState.status === "loading") {
+        return (
+            <div role="status" className="flex flex-col items-center justify-center py-24 text-muted-foreground">
+                <Magnet aria-hidden="true" className="w-10 h-10 mb-4 opacity-30 motion-safe:animate-pulse" />
+                <p>正在加载下载资源…</p>
+            </div>
+        );
+    }
+
+    if (magnetState.status === "error") {
+        return (
+            <div role="alert" className="flex flex-col items-center justify-center py-24 text-muted-foreground">
+                <HardDrive aria-hidden="true" className="w-10 h-10 mb-4 opacity-30" />
+                <p className="mb-4">下载资源加载失败</p>
+                <button
+                    type="button"
+                    onClick={() => {
+                        setMagnetState({ status: "loading" });
+                        setRetryCount((count) => count + 1);
+                    }}
+                    className="min-h-11 px-4 py-2 rounded-lg border border-border-subtle/20 text-sm font-medium text-foreground hover:bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary transition-colors"
+                >
+                    重试
+                </button>
+            </div>
+        );
+    }
+
+    const { magnets } = magnetState;
+    if (magnets.length === 0) {
         return (
             <div className="flex flex-col items-center justify-center py-24 text-muted-foreground">
                 <HardDrive className="w-10 h-10 mb-4 opacity-20" />
@@ -32,7 +84,7 @@ export function DownloadPanel({ movie }: { movie: MovieDetail }) {
 
     return (
         <div className="p-6 md:p-8 space-y-3 animate-in fade-in duration-300">
-            {movie.magnets.map((magnet: MagnetLink, idx) => {
+            {magnets.map((magnet: MagnetLink, idx) => {
                 const uniqueId = magnet.id || `magnet-idx-${idx}`;
                 return (
                     <div

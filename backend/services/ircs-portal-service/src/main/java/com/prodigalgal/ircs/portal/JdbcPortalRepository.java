@@ -1,6 +1,5 @@
 package com.prodigalgal.ircs.portal;
 
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import com.prodigalgal.ircs.common.metadata.JsonStringArrays;
 import com.prodigalgal.ircs.common.security.IrcsRequestPrincipal;
@@ -25,9 +24,6 @@ import org.springframework.util.StringUtils;
 @Repository
 @RequiredArgsConstructor
 public class JdbcPortalRepository {
-
-    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {
-    };
 
     private static final String CARD_COLUMNS = """
                    uv.id,
@@ -406,6 +402,18 @@ public class JdbcPortalRepository {
         return PageResponse.of(content, total, page, size);
     }
 
+    boolean isMovieVisible(IrcsRequestPrincipal principal, UUID id) {
+        Map<String, Object> params = new HashMap<>();
+        params.put("id", id);
+        StringBuilder where = new StringBuilder(" WHERE uv.id = :id");
+        appendScopeFilters(where, params, principal);
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM unified_videos uv
+                    LEFT JOIN standard_category sc ON sc.slug = uv.category_code
+                """ + where + ")", params, Boolean.class));
+    }
+
     public Optional<PortalMovieDetailResponse> findMovieDetail(IrcsRequestPrincipal principal, UUID id) {
         DetailBase base;
         try {
@@ -495,7 +503,7 @@ public class JdbcPortalRepository {
                 resolveGenreNames(base.genreCodesJson()),
                 findCast(base.directorNamesJson(), base.actorNamesJson()),
                 findSources(id),
-                findMagnets(id),
+                List.of(),
                 findTags(id),
                 List.of()));
     }
@@ -767,40 +775,6 @@ public class JdbcPortalRepository {
                 });
     }
 
-    private List<PortalMovieDetailResponse.MagnetLink> findMagnets(UUID id) {
-        return jdbcTemplate.query(
-                """
-                SELECT id,
-                       title,
-                       magnet_uri,
-                       size_label,
-                       published_at,
-                       quality,
-                       resolution,
-                       seeders,
-                       provider_code,
-                       tags::text AS tags_json
-                  FROM magnet_links
-                 WHERE unified_video_id = :id
-                   AND status = 'APPROVED'
-                 ORDER BY seeders DESC NULLS LAST,
-                          published_at DESC NULLS LAST,
-                          id ASC
-                """,
-                Map.of("id", id),
-                (rs, rowNum) -> new PortalMovieDetailResponse.MagnetLink(
-                        rs.getObject("id", UUID.class),
-                        rs.getString("title"),
-                        rs.getString("magnet_uri"),
-                        rs.getString("size_label"),
-                        getInstant(rs, "published_at"),
-                        rs.getString("quality"),
-                        rs.getString("resolution"),
-                        getInteger(rs, "seeders"),
-                        rs.getString("provider_code"),
-                        parseTags(rs.getString("tags_json"))));
-    }
-
     private List<String> findTags(UUID id) {
         return findNames("""
                 SELECT tag
@@ -827,20 +801,6 @@ public class JdbcPortalRepository {
             return genres;
         }
         return genres.subList(0, 3);
-    }
-
-    private List<String> parseTags(String raw) {
-        if (!StringUtils.hasText(raw)) {
-            return List.of();
-        }
-        try {
-            List<String> tags = objectMapper.readValue(raw, STRING_LIST);
-            return tags == null ? List.of() : tags.stream()
-                    .filter(StringUtils::hasText)
-                    .toList();
-        } catch (Exception ignored) {
-            return List.of();
-        }
     }
 
     private String resolveEpisodeUrl(String domain, String url) {

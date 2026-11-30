@@ -67,7 +67,7 @@ def gateway_envelope_probe():
 
     def status(headers, target=path):
         try:
-            with urlopen(Request('http://127.0.0.1:18080' + target, headers=headers), timeout=5) as response:
+            with urlopen(Request(f'http://127.0.0.1:{current_port}' + target, headers=headers), timeout=5) as response:
                 return response.status
         except HTTPError as error:
             return error.code
@@ -571,6 +571,7 @@ def aggregation_evaluation_probe():
 
 
 def magnet_search_round_trip():
+    global current_service, current_port
     import uuid
 
     unified_id, provider_id, job_id = (str(uuid.uuid4()) for _ in range(3))
@@ -583,6 +584,16 @@ def magnet_search_round_trip():
     now = str(int(time.time() * 1000))
     visible_at = str(int(now) + 3600000)
     payload = json.dumps({'jobId': job_id, 'unifiedVideoId': unified_id, 'triggerType': 'ADMIN_MANUAL'})
+    portal_fixture = 'ircs-native-magnet-portal'
+    portal_port = 18083
+    portal_started = False
+    portal_detail = '/api/portal/movies/' + unified_id
+    verify_portal = 'ircs-portal-service' in selected_services
+
+    def portal_get(path):
+        headers = signed_identity_headers(path)
+        with urlopen(Request(f'http://127.0.0.1:{portal_port}' + path, headers=headers), timeout=5) as response:
+            return response.headers, json.load(response)
 
     def sql(statement, output=False):
         return docker('exec', 'ircs-native-postgres', 'psql', '-U', 'ircs', '-d', 'ircs',
@@ -605,8 +616,8 @@ def magnet_search_round_trip():
         "UPDATE system_configs SET config_value='false' WHERE config_key IN "
         "('app.magnet.auto-search.enabled','app.magnet.real-provider.enabled'); "
         "INSERT INTO unified_videos(id,created_at,updated_at,version,title,\"year\",season,category_code,"
-        "imdb_id,metadata_status) VALUES('" + unified_id + "',now(),now(),0,"
-        "'IRCS dev-safe fixture','2024',1,'series','tt1234567','SYNCED'); "
+        "imdb_id,metadata_status,content_visibility) VALUES('" + unified_id + "',now(),now(),0,"
+        "'IRCS dev-safe fixture','2024',1,'series','tt1234567','SYNCED','PUBLIC'); "
         "INSERT INTO magnet_providers(id,code,name,provider_type,base_url,enabled,priority,"
         "supported_external_ids,min_delay_ms,max_delay_ms,auto_approve_allowed) VALUES('" + provider_id + "','"
         + provider_code + "','Native smoke fixture','FIXTURE','https://native-smoke.invalid',true,0,"
@@ -686,14 +697,47 @@ def magnet_search_round_trip():
         delivery_path = '/api/v1/magnets/unified/' + unified_id
         status_path = delivery_path + '/links/' + first['content'][0]['id'] + '/status'
         assert request(delivery_path, authenticated=True) == [], 'Unreviewed links must stay out of delivery'
+        if verify_portal:
+            magnet_service, magnet_port = current_service, current_port
+            portal_started = True
+            try:
+                start('ircs-portal-service', {'APP_MAGNET_SERVICE_TOKEN': password,
+                                              'APP_GATEWAY_MAGNET_BASE_URL': 'http://ircs-native-consumer:8080'},
+                      container_name=portal_fixture, listen_port=portal_port)
+            finally:
+                current_service, current_port = magnet_service, magnet_port
+            headers, movie = portal_get(portal_detail + '?includeMagnets=false')
+            assert headers['X-IRCS-Detail-Mode'] == 'base' and movie['magnets'] == []
+            headers, links_before = portal_get(portal_detail + '/magnets')
+            assert 'no-store' in headers['Cache-Control'] and links_before == []
+            internal_path = '/internal/v1/magnets/unified/' + unified_id + '/approved'
+            try:
+                request(internal_path)
+            except HTTPError as error:
+                assert error.code == 401, 'The internal magnet route must require a caller token and scope'
+            else:
+                raise AssertionError('Unauthenticated request reached the internal magnet route')
         approved = request(status_path, {'status': 'APPROVED'}, authenticated=True, method='PUT')
         assert approved['status'] == 'APPROVED'
+        assert approved['approvalEvidence']['origin'] == 'MANUAL'
         delivered = request(delivery_path, authenticated=True)
         assert [link['id'] for link in delivered] == [approved['id']]
         trackers = parse_qs(urlsplit(delivered[0]['magnetUri']).query).get('tr', [])
         assert trackers and len(set(trackers)) == delivered[0]['trackerCount']
+        if verify_portal:
+            headers, live_links = portal_get(portal_detail + '/magnets')
+            assert 'no-store' in headers['Cache-Control']
+            assert [link['id'] for link in live_links] == [approved['id']]
+            assert live_links[0]['link'] == delivered[0]['magnetUri']
+            assert 'approvalEvidence' not in live_links[0], 'Public magnet projection must omit audit evidence'
+            headers, detail = portal_get(portal_detail)
+            assert 'no-store' in headers['Cache-Control'] and detail['magnets'] == live_links
         request(status_path, {'status': 'HIDDEN'}, authenticated=True, method='PUT')
         assert request(delivery_path, authenticated=True) == [], 'Hiding must evict the approved link'
+        if verify_portal:
+            assert portal_get(portal_detail + '/magnets')[1] == [], 'Portal must stop delivering the hidden link'
+            print('Native portal: base detail, scoped magnet delivery, Tracker parity and review freshness verified.',
+                  flush=True)
 
         def pool_released():
             state = json.loads(sql(
@@ -713,6 +757,8 @@ def magnet_search_round_trip():
         redis('DEL', task_key)
         sql("DELETE FROM unified_videos WHERE id='" + unified_id + "'; "
             "DELETE FROM magnet_providers WHERE id='" + provider_id + "'")
+        if portal_started:
+            assert not stop(portal_fixture), 'Native portal magnet fixture emitted a transport error'
 
 
 def main():
@@ -737,6 +783,8 @@ def main():
                 assert not stop(), f'{service}: Native transport errors'
                 wait_for('consumer shutdown', lambda: all(queue(q)['consumers'] == 0 for q in queues))
         checked = {case[0] for case in cases}
+        if {'ircs-magnet-service', 'ircs-portal-service'} <= selected_services:
+            checked.add('ircs-portal-service')
         failures = []
         for service in sorted(selected_services):
             if service in checked or service == 'ircs-migrator':
@@ -757,6 +805,7 @@ def main():
                                'APP_AGGREGATION_WORK_QUEUE_WORKER_INITIAL_DELAY_MS': '3600000'})
             if service == 'ircs-magnet-service':
                 values.update({'SPRING_PROFILES_ACTIVE': 'native-smoke', 'APP_MAGNET_FIXTURE_ENABLED': 'true',
+                               'APP_MAGNET_SERVICE_TOKEN': password,
                                'APP_MAGNET_AUTO_SEARCH_ENABLED': 'false',
                                'APP_MAGNET_AUTO_SEARCH_INITIAL_DELAY_MS': '3600000',
                                'APP_MAGNET_RECOVERY_ENABLED': 'false', 'APP_MAGNET_REAL_PROVIDER_ENABLED': 'false',

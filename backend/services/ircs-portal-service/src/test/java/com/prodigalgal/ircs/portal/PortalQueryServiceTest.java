@@ -11,6 +11,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -40,8 +41,9 @@ class PortalQueryServiceTest {
 
     private final JdbcPortalRepository portalRepository = mock(JdbcPortalRepository.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
+    private final PortalMagnetClient magnetClient = mock(PortalMagnetClient.class);
     private final PortalQueryService service =
-            new PortalQueryService(portalRepository, PortalReadModelCache.disabled(), transactionManager);
+            new PortalQueryService(portalRepository, PortalReadModelCache.disabled(), transactionManager, magnetClient);
     private final IrcsRequestPrincipal principal = IrcsRequestPrincipal.publicPrincipal();
 
     @BeforeEach
@@ -284,10 +286,39 @@ class PortalQueryServiceTest {
         PortalMovieDetailResponse detail = sampleDetail(movieId);
         when(portalRepository.findMovieDetail(principal, movieId)).thenReturn(Optional.of(detail));
 
-        Optional<PortalMovieDetailResponse> response = service.getMovieDetail(principal, movieId);
+        Optional<PortalMovieDetailResponse> response = service.getMovieBaseDetail(principal, movieId);
 
         assertEquals(Optional.of(detail), response);
         verify(portalRepository).findMovieDetail(principal, movieId);
+        verifyNoInteractions(magnetClient);
+    }
+
+    @Test
+    void cachedDetailIsAssembledWithTheCurrentMagnetList() {
+        PortalQueryService cachedService = serviceWithCache();
+        UUID movieId = UUID.randomUUID();
+        var approved = new PortalMovieDetailResponse.MagnetLink(UUID.randomUUID(), "Codex Series",
+                "magnet:?xt=urn:btih:1111111111111111111111111111111111111111", null, null, null,
+                null, null, "fixture", List.of());
+        PortalMovieDetailResponse legacyDetail = sampleDetail(movieId).withMagnets(List.of(approved));
+        when(portalRepository.findMovieDetail(principal, movieId)).thenReturn(Optional.of(legacyDetail));
+        when(portalRepository.isMovieVisible(principal, movieId)).thenReturn(true);
+        when(magnetClient.findApproved(movieId)).thenReturn(List.of(), List.of(approved), List.of());
+
+        assertEquals(List.of(), cachedService.getMovieBaseDetail(principal, movieId).orElseThrow().magnets());
+        assertEquals(List.of(), cachedService.getMovieDetail(principal, movieId).orElseThrow().magnets());
+        assertEquals(List.of(approved), cachedService.getMovieDetail(principal, movieId).orElseThrow().magnets());
+        assertEquals(List.of(), cachedService.getMovieDetail(principal, movieId).orElseThrow().magnets());
+        verify(portalRepository, times(1)).findMovieDetail(principal, movieId);
+    }
+
+    @Test
+    void magnetDeliveryChecksCurrentMovieVisibilityBeforeCallingTheInternalService() {
+        UUID movieId = UUID.randomUUID();
+        when(portalRepository.isMovieVisible(principal, movieId)).thenReturn(false);
+
+        assertTrue(service.getMovieMagnets(principal, movieId).isEmpty());
+        verifyNoInteractions(magnetClient);
     }
 
     @Test
@@ -297,8 +328,8 @@ class PortalQueryServiceTest {
         PortalMovieDetailResponse detail = sampleDetail(movieId);
         when(portalRepository.findMovieDetail(principal, movieId)).thenReturn(Optional.of(detail));
 
-        assertEquals(Optional.of(detail), cachedService.getMovieDetail(principal, movieId));
-        assertEquals(Optional.of(detail), cachedService.getMovieDetail(principal, movieId));
+        assertEquals(Optional.of(detail), cachedService.getMovieBaseDetail(principal, movieId));
+        assertEquals(Optional.of(detail), cachedService.getMovieBaseDetail(principal, movieId));
 
         verify(portalRepository, times(1)).findMovieDetail(principal, movieId);
         verify(transactionManager).getTransaction(any());
@@ -313,9 +344,9 @@ class PortalQueryServiceTest {
         when(portalRepository.findMovieDetail(principal, movieId))
                 .thenReturn(Optional.empty()).thenReturn(Optional.of(detail));
 
-        assertTrue(cachedService.getMovieDetail(principal, movieId).isEmpty());
-        assertEquals(Optional.of(detail), cachedService.getMovieDetail(principal, movieId));
-        assertEquals(Optional.of(detail), cachedService.getMovieDetail(principal, movieId));
+        assertTrue(cachedService.getMovieBaseDetail(principal, movieId).isEmpty());
+        assertEquals(Optional.of(detail), cachedService.getMovieBaseDetail(principal, movieId));
+        assertEquals(Optional.of(detail), cachedService.getMovieBaseDetail(principal, movieId));
 
         verify(portalRepository, times(2)).findMovieDetail(principal, movieId);
     }
@@ -337,14 +368,14 @@ class PortalQueryServiceTest {
         }).thenReturn(Optional.of(detail));
         when(portalRepository.findMovieDetail(principal, otherMovieId)).thenReturn(Optional.of(otherDetail));
 
-        var first = new FutureTask<>(() -> cachedService.getMovieDetail(principal, movieId));
-        var follower = new FutureTask<>(() -> cachedService.getMovieDetail(principal, movieId));
+        var first = new FutureTask<>(() -> cachedService.getMovieBaseDetail(principal, movieId));
+        var follower = new FutureTask<>(() -> cachedService.getMovieBaseDetail(principal, movieId));
         Thread.startVirtualThread(first);
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             awaitCacheLoad(Thread.startVirtualThread(follower));
 
-            var differentKey = new FutureTask<>(() -> cachedService.getMovieDetail(principal, otherMovieId));
+            var differentKey = new FutureTask<>(() -> cachedService.getMovieBaseDetail(principal, otherMovieId));
             Thread.startVirtualThread(differentKey);
             assertEquals(Optional.of(otherDetail), differentKey.get(5, TimeUnit.SECONDS));
             verify(portalRepository).findMovieDetail(principal, movieId);
@@ -354,8 +385,8 @@ class PortalQueryServiceTest {
 
         assertSame(outage, assertThrows(ExecutionException.class, () -> first.get(5, TimeUnit.SECONDS)).getCause());
         assertSame(outage, assertThrows(ExecutionException.class, () -> follower.get(5, TimeUnit.SECONDS)).getCause());
-        assertEquals(Optional.of(detail), cachedService.getMovieDetail(principal, movieId));
-        assertEquals(Optional.of(detail), cachedService.getMovieDetail(principal, movieId));
+        assertEquals(Optional.of(detail), cachedService.getMovieBaseDetail(principal, movieId));
+        assertEquals(Optional.of(detail), cachedService.getMovieBaseDetail(principal, movieId));
         verify(portalRepository, times(2)).findMovieDetail(principal, movieId);
     }
 
@@ -441,7 +472,7 @@ class PortalQueryServiceTest {
                 Duration.ofSeconds(60),
                 Duration.ofSeconds(60),
                 Duration.ofMinutes(5));
-        return new PortalQueryService(portalRepository, cache, transactionManager);
+        return new PortalQueryService(portalRepository, cache, transactionManager, magnetClient);
     }
 
     private IrcsRequestPrincipal memberPrincipal() {

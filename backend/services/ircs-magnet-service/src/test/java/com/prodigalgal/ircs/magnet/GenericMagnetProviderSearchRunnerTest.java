@@ -194,6 +194,28 @@ class GenericMagnetProviderSearchRunnerTest {
     }
 
     @Test
+    void acceptsEztvEmptyImdbEnvelopeButRejectsMalformedOrNonemptyEnvelopes() {
+        String emptyEnvelope = """
+                {"imdb_id":"0013442","torrents_count":0,"limit":30,"page":1}
+                """;
+        MagnetProviderSearchResult eztvResult = runner(FakeHttpClient.ok(emptyEnvelope))
+                .search(provider("EZTV", "https://eztv.re"),
+                        new MagnetExternalIdQuery("IMDB", "tt0013442"), UUID.randomUUID());
+        MagnetProviderSearchResult eztvxResult = runner(FakeHttpClient.ok(emptyEnvelope))
+                .search(provider("EZTVX", "https://eztvx.to"),
+                        new MagnetExternalIdQuery("IMDB", "tt0013442"), UUID.randomUUID());
+
+        assertTrue(eztvResult.candidates().isEmpty());
+        assertTrue(eztvxResult.candidates().isEmpty());
+        assertFailure("GENERIC_MAGNET_PARSE_FAILURE", FakeHttpClient.ok(
+                "{\"imdb_id\":\"0013442\",\"torrents_count\":1,\"limit\":30,\"page\":1}"));
+        assertFailure("GENERIC_MAGNET_PARSE_FAILURE", FakeHttpClient.ok(
+                "{\"imdb_id\":\"0013442\",\"torrents_count\":\"0\",\"limit\":30,\"page\":1}"));
+        assertFailure("GENERIC_MAGNET_PROVIDER_ERROR", FakeHttpClient.ok(
+                "{\"imdb_id\":\"0013442\",\"torrents_count\":0,\"limit\":30,\"page\":1,\"error\":\"upstream unavailable\"}"));
+    }
+
+    @Test
     void classifiesHttp200ChallengeAndErrorEnvelopesInsteadOfEmptySuccess() {
         assertFailure("GENERIC_MAGNET_ACCESS_RESTRICTED", FakeHttpClient.ok(
                 "<!doctype html><html><head><title>Access Denied</title></head><body>Request blocked</body></html>"));

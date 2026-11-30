@@ -96,13 +96,33 @@ public class PortalController {
     }
 
     @GetMapping("/movies/{id}")
-    public ResponseEntity<PortalMovieDetailResponse> getDetail(HttpServletRequest request, @PathVariable UUID id) {
+    public ResponseEntity<PortalMovieDetailResponse> getDetail(HttpServletRequest request, @PathVariable UUID id,
+            @RequestParam(defaultValue = "true") boolean includeMagnets) {
         IrcsRequestPrincipal principal = IrcsAuthHeaders.principalOrPublic(request);
-        Optional<PortalMovieDetailResponse> detail = portalQueryService.getMovieDetail(principal, id);
-        return detail
-                .map(value -> ResponseEntity.ok()
+        if (includeMagnets) {
+            return liveResponse(portalQueryService.getMovieDetail(principal, id));
+        }
+        return portalQueryService.getMovieBaseDetail(principal, id)
+                .map(detail -> ResponseEntity.ok()
                         .header(HttpHeaders.CACHE_CONTROL, cacheFor(principal, CACHE_PUBLIC_DETAIL))
-                        .body(value))
+                        .header("X-IRCS-Detail-Mode", "base")
+                        .body(detail))
+                .orElseGet(() -> liveResponse(Optional.empty()));
+    }
+
+    @GetMapping("/movies/{id}/magnets")
+    public ResponseEntity<List<PortalMovieDetailResponse.MagnetLink>> getMagnets(HttpServletRequest request,
+            @PathVariable UUID id) {
+        try {
+            return liveResponse(portalQueryService.getMovieMagnets(IrcsAuthHeaders.principalOrPublic(request), id));
+        } catch (PortalMagnetClient.Unavailable ex) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .header(HttpHeaders.CACHE_CONTROL, CACHE_NO_STORE).build();
+        }
+    }
+
+    private <T> ResponseEntity<T> liveResponse(Optional<T> value) {
+        return value.map(body -> ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, CACHE_NO_STORE).body(body))
                 .orElseGet(() -> ResponseEntity.notFound().header(HttpHeaders.CACHE_CONTROL, CACHE_NO_STORE).build());
     }
 

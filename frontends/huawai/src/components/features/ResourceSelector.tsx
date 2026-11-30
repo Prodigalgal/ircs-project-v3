@@ -75,7 +75,7 @@ export function ResourceSelector({ movie }: ResourceSelectorProps) {
                     <OnlinePanel key="online" movie={movie} onPlay={handlePlay} />
                 )}
                 {activeTab === "download" && (
-                    <DownloadPanel key="download" movie={movie} />
+                    <DownloadPanel key={movie.id} movieId={movie.id} />
                 )}
                 {activeTab === "cloud" && (
                     <CloudPanel key="cloud" movie={movie} />

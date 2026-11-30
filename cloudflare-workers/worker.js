@@ -81,6 +81,7 @@ const CACHE_POLICIES = {
   },
   movieDetailApi: {
     name: "portal-movie-detail-api",
+    keyVersion: "base-v1",
     edgeTtl: 900,
     browserTtl: 0,
     staleWhileRevalidate: 900,
@@ -142,6 +143,10 @@ export default {
 
     if (bypassReason) {
       return fetchBypass(request, bypassReason);
+    }
+
+    if (isMovieMagnetsApi(url) || (isPortalMovieDetailApi(url) && !isBaseMovieDetailCacheable(url))) {
+      return fetchBypass(request, "fresh-movie-data");
     }
 
     const policy = resolveCachePolicy(url);
@@ -355,6 +360,15 @@ function isPortalMovieDetailApi(url) {
   return /^\/movies\/[0-9a-f-]{36}$/i.test(getPortalApiSuffix(url));
 }
 
+function isMovieMagnetsApi(url) {
+  return /^\/movies\/[0-9a-f-]{36}\/magnets$/i.test(getPortalApiSuffix(url));
+}
+
+function isBaseMovieDetailCacheable(url) {
+  const values = url.searchParams.getAll("includeMagnets");
+  return values.length === 1 && values[0] === "false";
+}
+
 function getPortalApiSuffix(url) {
   const prefix = PORTAL_API_PREFIXES.find((value) => {
     return url.pathname === value || url.pathname.startsWith(`${value}/`);
@@ -372,7 +386,9 @@ function normalizeCacheKeyUrl(url, policy) {
 
   IGNORED_SEARCH_PARAMS.forEach((param) => cacheKeyUrl.searchParams.delete(param));
 
-  if (shouldStripAllSearchParams(url, policy)) {
+  if (policy === CACHE_POLICIES.movieDetailApi) {
+    cacheKeyUrl.search = "?includeMagnets=false";
+  } else if (shouldStripAllSearchParams(url, policy)) {
     cacheKeyUrl.search = "";
   } else if (policy === CACHE_POLICIES.exploreApi || url.pathname === "/explore") {
     keepOnlySearchParams(cacheKeyUrl, EXPLORE_CACHE_PARAMS);
@@ -383,7 +399,10 @@ function normalizeCacheKeyUrl(url, policy) {
   }
 
   if (policy.keyVersion) {
-    cacheKeyUrl.searchParams.set("__edge_cache_version", policy.keyVersion);
+    const keyVersion = policy === CACHE_POLICIES.html && /^\/movie\/[0-9a-f-]{36}$/i.test(url.pathname)
+      ? "movie-html-v3"
+      : policy.keyVersion;
+    cacheKeyUrl.searchParams.set("__edge_cache_version", keyVersion);
   }
 
   cacheKeyUrl.searchParams.sort();
@@ -396,7 +415,7 @@ function shouldStripAllSearchParams(url, policy) {
     return false;
   }
 
-  if (policy === CACHE_POLICIES.homeApi || policy === CACHE_POLICIES.metadataApi || policy === CACHE_POLICIES.movieDetailApi) {
+  if (policy === CACHE_POLICIES.homeApi || policy === CACHE_POLICIES.metadataApi) {
     return true;
   }
 
@@ -440,6 +459,13 @@ function buildCacheableResponse(response, policy, cacheKeyUrl) {
   if (response.status !== 200) {
     result.headers.set("X-Edge-Cache", "BYPASS");
     result.headers.set("X-Edge-Cache-Reason", `status-${response.status}`);
+    result.headers.set("Cache-Control", "no-store");
+    return { cacheable: false, response: result };
+  }
+
+  if (policy === CACHE_POLICIES.movieDetailApi && response.headers.get("X-IRCS-Detail-Mode") !== "base") {
+    result.headers.set("X-Edge-Cache", "BYPASS");
+    result.headers.set("X-Edge-Cache-Reason", "detail-mode");
     result.headers.set("Cache-Control", "no-store");
     return { cacheable: false, response: result };
   }

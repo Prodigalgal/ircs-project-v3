@@ -53,7 +53,7 @@ app.magnet.tracker-list = udp://tracker.example:1337/announce,https://other.exam
 
 ### 完整度可观测
 
-`MagnetLinkSummary.trackerCount` 统计当前响应中 URI 的去重 Tracker 数。审核读接口返回来源 URI，交付读接口返回补全 URI。`providerEvidence.sourceTrackerCount` 记录最近一次来源观测的数量，可与该次观测的 `provider_code` 一起查看。合并保留磁链字段，来源证据对应最近一次写入。
+`MagnetLinkSummary.trackerCount` 统计当前响应中 URI 的去重 Tracker 数。审核读接口返回来源 URI，交付读接口返回补全 URI。`providerEvidence.sourceTrackerCount` 与 `provider_code` 记录最近一次来源观测。磁链首次记录采纳时保存 `approvalEvidence`，包括采纳方式、依据来源和时间。后续观测保留这份快照。历史已采纳记录缺少原始依据时，该值为空。
 
 ### 自动采纳
 
@@ -73,9 +73,15 @@ TheRarBg 首批候选按同名、不同年份和剧集季号抽样后，再决�
 
 全局列表用于发现跨作品的待审条目。按作品查看磁链和修改状态继续使用 `/api/v1/magnets/unified/{id}/links` 下的管理接口。审核事务提交后，磁链缓存失效并提交搜索索引更新。
 
+### 画外交付
+
+画外正文用 `GET /api/portal/movies/{id}?includeMagnets=false` 读取可缓存的详情。打开下载区后，用 `GET /api/portal/movies/{id}/magnets` 查询当前可见的已采纳磁链。详情接口省略参数时仍返回完整详情，完整详情和下载区响应都跳过边缘缓存。Portal 先校验影片对当前用户的可见性，再以内部凭据和 `magnet:read-approved` scope 向磁链服务读取。磁链服务按当前配置补全 Tracker，返回公开字段。单独的下载区查询在磁链服务不可用时返回 503，可重新加载。
+
 ### 发布与回退
 
 3.17.2 迁移新建 TheRarBg 来源和公共 Tracker 配置，按条目更新采集白名单与间隔。兼容的回退路径是停用 TheRarBg，移除它的白名单条目，并用上一不可变磁链服务镜像回滚。现有磁链和审核状态随数据库保留。
+
+部署 3.17.3 的磁链与 Portal 服务时，两端都使用 `APP_MAGNET_SERVICE_TOKEN` 配置同一内部凭据。先部署后端，再发布画外和边缘路由。回退时先恢复画外及边缘路由，再恢复上一对兼容的后端镜像。采纳快照存放在现有 JSONB 字段中。
 
 ## 为什么 TPB 不用网页
 

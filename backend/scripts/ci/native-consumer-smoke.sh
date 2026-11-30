@@ -34,7 +34,7 @@ cleanup() {
     docker logs --tail 80 ircs-native-broker 2>&1 || true
     docker logs --tail 80 ircs-native-migrator 2>&1 || true
   fi
-  docker rm -f ircs-native-consumer ircs-native-gateway ircs-native-migrator ircs-native-postgres ircs-native-broker ircs-native-key-value ircs-native-search >/dev/null 2>&1 || true
+  docker rm -f ircs-native-consumer ircs-native-magnet-portal ircs-native-gateway ircs-native-migrator ircs-native-postgres ircs-native-broker ircs-native-key-value ircs-native-search >/dev/null 2>&1 || true
   docker network rm ircs-native-consumers >/dev/null 2>&1 || true
   rm -rf "$key_dir"
 }
